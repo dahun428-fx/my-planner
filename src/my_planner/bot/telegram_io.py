@@ -16,6 +16,7 @@ from telegram import (
     Update,
 )
 from telegram.constants import ChatAction, ChatType
+from telegram.error import BadRequest, NetworkError, RetryAfter
 from telegram.ext import Application, ContextTypes, TypeHandler
 
 from my_planner.bot.commands import (
@@ -501,6 +502,20 @@ class TelegramSender:
         await self.bot.send_chat_action(chat_id=self.chat_id, action=ChatAction.TYPING)
 
 
+def log_handler_error(err: BaseException | None) -> None:
+    """핸들러 오류를 남긴다. 텔레그램 네트워크 일시 오류(TimedOut 등)는 WARNING으로 낮춘다.
+
+    보내기 재시도가 끝난 뒤의 한 번짜리 시간 초과가 장애 이슈를 만들지 않게 한다. 지속되면
+    WARNING 폭주·무응답 신호가 잡는다.
+    """
+    transient = isinstance(err, NetworkError | RetryAfter) and not isinstance(err, BadRequest)
+    log.log(
+        logging.WARNING if transient else logging.ERROR,
+        "telegram_handler_error",
+        exc_info=(type(err), err, err.__traceback__) if err else None,
+    )
+
+
 def build_application(
     settings: Settings,
     dispatcher: _Submitter,
@@ -542,11 +557,7 @@ def build_application(
 
     async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
         # 업데이트 내용은 남기지 않는다.
-        err = context.error
-        log.error(
-            "telegram_handler_error",
-            exc_info=(type(err), err, err.__traceback__) if err else None,
-        )
+        log_handler_error(context.error)
 
     app.add_handler(TypeHandler(Update, on_update))
     app.add_error_handler(on_error)
